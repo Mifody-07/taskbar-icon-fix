@@ -38,6 +38,17 @@ struct OffscreenReset {
             InterlockedIncrement(&r->resetDone);
         } catch(...){active=true;InterlockedIncrement(&r->errors);}
     }
+    static winrt::fire_and_forget deadline(std::weak_ptr<OffscreenReset> weak,
+                 std::weak_ptr<View> view,winrt::Windows::UI::Core::CoreDispatcher dispatcher){
+        try {
+            co_await winrt::resume_after(std::chrono::seconds(3));
+            if(weak.expired()) co_return;
+            co_await winrt::resume_foreground(dispatcher);
+            auto reset=weak.lock();
+            auto owner=view.lock();
+            if(reset && owner) reset->restore(owner->data,false);
+        } catch(...) {}
+    }
     static winrt::fire_and_forget begin(std::shared_ptr<OffscreenReset> reset,
               winrt::weak_ref<Element> btn,winrt::weak_ref<Element> list,
               c::Image img,std::shared_ptr<View> session){
@@ -55,9 +66,7 @@ struct OffscreenReset {
                 if(pos.X>-10000 || pos.Y>-10000 || !reset->hide(img)) co_return;
             }
             InterlockedIncrement(&r->recycled);
-            co_await winrt::resume_after(std::chrono::milliseconds(45));
-            co_await winrt::resume_foreground(dispatcher);
-            reset->restore(r,false);
+            deadline(reset,session,dispatcher);
         }catch(...){
             InterlockedIncrement(&r->errors);
             reset->restore(r,false);
@@ -131,7 +140,11 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
         auto root=list.get();
         if(!root || !root.IsLoaded() || root.ActualHeight()<=root.ActualWidth()) return;
         auto start=std::chrono::steady_clock::now();
-        std::erase_if(rows,[](auto const& row){return !row.button.get();});
+        std::erase_if(rows,[r](auto& row){
+            if(row.button.get()) return false;
+            if(row.reset) row.reset->restore(r,false);
+            return true;
+        });
         const int count=std::min(Tree::GetChildrenCount(root),maxIcons*2);
         for(int i=0;i<count;++i){
             auto btn=Tree::GetChild(root,i).try_as<Element>();
@@ -155,9 +168,10 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
                 }
                 if(!it->outer.saved) it->outer.park(btn,r);
                 if(!it->inner.saved) it->inner.park(image(btn),r);
-            } else if(it!=rows.end() && it->parked && point.Y>=0 && point.Y<root.ActualHeight()){
+            } else if(it!=rows.end() && it->parked){
                 it->parked=false;
                 if(it->reset) it->reset->restore(r,true);
+                it->reset.reset();
                 it->outer.visible(btn);
                 it->inner.visible(image(btn));
                 InterlockedIncrement(&r->returned);
