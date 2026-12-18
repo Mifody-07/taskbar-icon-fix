@@ -82,7 +82,9 @@ HRESULT attach(DWORD pid){
        _wcsicmp(path,(std::wstring(windows)+L"\\explorer.exe").c_str())) return E_ACCESSDENIED;
     DWORD len=GetModuleFileNameW(nullptr,exe,MAX_PATH);
     if(!len || len>=MAX_PATH) return E_FAIL;
-    auto dll=std::wstring(exe,len-3)+L"dll";
+    auto dll=std::wstring(exe);
+    dll.resize(dll.find_last_of(L'\\')+1);
+    dll+=L"TaskbarIconFix.dll";
     if(GetFileAttributesW(dll.c_str())==INVALID_FILE_ATTRIBUTES) return E_FAIL;
     static auto init=reinterpret_cast<decltype(&InitializeXamlDiagnosticsEx)>(
         GetProcAddress(LoadLibraryExW(L"Windows.UI.Xaml.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32),
@@ -200,6 +202,11 @@ int wmain(int argc,wchar_t** argv){
         return stop.h && SetEvent(stop.h)?0:3;
     }
     bool monitor=argc==2 && !wcscmp(argv[1],L"--watch");
+    DWORD processes[2]{};
+    if(monitor && GetConsoleProcessList(processes,2)==1){
+        // Only detach a private console, never hide a user's existing terminal.
+        FreeConsole();
+    }
     if(argc!=2 || (!monitor && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
         puts("TaskbarIconFix --check | --one | --fix | --watch | --stop");
         return 1;

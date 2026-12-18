@@ -11,4 +11,5 @@ try {
     if($LASTEXITCODE){throw 'DLL build failed'}
     & cmd.exe /d /c "$envCmd && $cl /Fo:obj\Host.obj Host.cpp /link /out:$Output\TaskbarIconFix.exe ole32.lib oleaut32.lib user32.lib gdi32.lib"
     if($LASTEXITCODE){throw 'Host build failed'}
+    Copy-Item startup.ps1,README.md $Output -Force
 } finally { Pop-Location }
