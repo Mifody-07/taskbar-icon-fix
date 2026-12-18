@@ -14,7 +14,9 @@ inline void refreshChanged(x::FrameworkElement const& list, std::vector<Seen>& p
     std::vector<Seen> current;
     int changed=0;
     auto height=list.ActualHeight();
-    for(int i=0;i<Tree::GetChildrenCount(list) && i<maxIcons*2;++i){
+    const int count=std::min(Tree::GetChildrenCount(list),maxIcons*2);
+    current.reserve(count);
+    for(int i=0;i<count;++i){
         auto btn=Tree::GetChild(list,i).try_as<x::FrameworkElement>();
         if(!btn || btn.Name()!=L"TaskListButton" || !btn.IsLoaded() ||
            btn.Visibility()!=x::Visibility::Visible || !Tree::GetChildrenCount(btn)) continue;
@@ -22,7 +24,8 @@ inline void refreshChanged(x::FrameworkElement const& list, std::vector<Seen>& p
         if(y<0 || y>=height) continue;
         auto panel=Tree::GetChild(btn,0).try_as<c::Grid>();
         if(!panel || panel.Name()!=L"IconPanel") continue;
-        for(int j=0;j<Tree::GetChildrenCount(panel);++j){
+        const int children=Tree::GetChildrenCount(panel);
+        for(int j=0;j<children;++j){
             auto img=Tree::GetChild(panel,j).try_as<c::Image>();
             if(!img || img.Name()!=L"Icon" || img.Visibility()!=x::Visibility::Visible) continue;
             auto src=img.Source();
@@ -61,12 +64,12 @@ inline winrt::fire_and_forget listen(std::shared_ptr<View> session,
                 bool signaled=co_await winrt::resume_on_signal(wake.get(),std::chrono::seconds(30));
                 if(WaitForSingleObject(owner.get(),0)!=WAIT_TIMEOUT || r->state!=1) break;
                 if(!signaled) continue;
-                auto seq=r->sequence;
+                auto seq=InterlockedCompareExchange(&r->sequence,0,0);
                 co_await winrt::resume_foreground(dispatcher,winrt::Windows::UI::Core::CoreDispatcherPriority::Low);
                 if(r->state!=1) break;
                 auto list=weak.get();
                 if(!list || !list.IsLoaded()) break;
-                if(seq!=r->sequence) continue;
+                if(seq!=InterlockedCompareExchange(&r->sequence,0,0)) continue;
                 refreshChanged(list,previous,session);
                 SetEvent(done.get());
             }

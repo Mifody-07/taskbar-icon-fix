@@ -164,11 +164,11 @@ int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
     bool armed=false;
     int resultCode=0;
     for(;;){
-        if(!key) RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
-                               0,KEY_NOTIFY,&key);
-        if(key && !armed){
+        if(!key && RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+                               0,KEY_NOTIFY,&key)!=ERROR_SUCCESS) return 2;
+        if(!armed){
             armed=RegNotifyChangeKeyValue(key,FALSE,REG_NOTIFY_CHANGE_LAST_SET,changed.h,TRUE)==ERROR_SUCCESS;
-            if(!armed){RegCloseKey(key);key=nullptr;}
+            if(!armed){RegCloseKey(key);return 2;}
         }
         auto now=GetTickCount64();
         DWORD result=WaitForMultipleObjects(4,events,FALSE,!due?INFINITE:now<due?DWORD(due-now):0);
@@ -221,7 +221,8 @@ int session(HANDLE stop){
     int status=r->state==1?sessionLoop(stop,shell.h,r,wake.h,done.h):4;
     if(InterlockedExchange(&r->state,2)==1){
         SetEvent(wake.h);
-        WaitForSingleObject(done.h,1000);
+        while(InterlockedCompareExchange(&r->state,2,2)==2 &&
+              WaitForSingleObject(done.h,1000)==WAIT_OBJECT_0){}
     }
     UnmapViewOfFile(r);
     return status;
@@ -229,13 +230,28 @@ int session(HANDLE stop){
 int watch(){
     Handle stop{CreateEventW(nullptr,TRUE,FALSE,stopName)};
     if(!stop.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
+    DWORD retry=15000;
     while(session(stop.h)!=0){
-        if(WaitForSingleObject(stop.h,15000)!=WAIT_TIMEOUT) break;
+        if(WaitForSingleObject(stop.h,retry)!=WAIT_TIMEOUT) break;
+        retry=std::min(300000ul,retry*2);
     }
+    return 0;
+}
+
+int status(){
+    Handle map{OpenFileMappingW(FILE_MAP_READ,FALSE,watchChannel)};
+    if(!map.h){puts("No active session");return 3;}
+    auto r=static_cast<const Request*>(MapViewOfFile(map.h,FILE_MAP_READ,0,0,sizeof(Request)));
+    if(!r) return 3;
+    printf("host=%lu explorer=%lu state=%ld switches=%ld visible=%ld changed=%ld "
+           "dispatch_us=%ld restored_total=%ld errors=%ld\n",r->owner,r->pid,r->state,
+           r->sequence,r->inspected,r->changed,r->micros,r->restored,r->errors);
+    UnmapViewOfFile(r);
     return 0;
 }
 int wmain(int argc,wchar_t** argv){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if(argc==2 && !wcscmp(argv[1],L"--status")) return status();
     if(argc==2 && !wcscmp(argv[1],L"--stop")){
         Handle stop{OpenEventW(EVENT_MODIFY_STATE,FALSE,stopName)};
         return stop.h && SetEvent(stop.h)?0:3;
@@ -248,7 +264,7 @@ int wmain(int argc,wchar_t** argv){
     }
     bool soft=argc==2 && !wcscmp(argv[1],L"--soft");
     if(argc!=2 || (!monitor && !soft && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
-        puts("TaskbarIconFix --check | --one | --soft | --fix | --watch | --stop");
+        puts("TaskbarIconFix --check | --one | --soft | --fix | --watch | --status | --stop");
         return 1;
     }
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 2;

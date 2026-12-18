@@ -14,7 +14,7 @@ namespace c=x::Controls;
 using Tree=x::Media::VisualTreeHelper;
 
 struct View {
-    HANDLE file=OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,channel);
+    HANDLE file;
     Request* data=file?static_cast<Request*>(MapViewOfFile(file,FILE_MAP_READ|FILE_MAP_WRITE,0,0,sizeof(Request))):nullptr;
     ~View(){ if(data) UnmapViewOfFile(data); if(file) CloseHandle(file); }
     explicit View(PCWSTR name=channel):file(OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,name)){}
@@ -33,7 +33,7 @@ winrt::fire_and_forget pulse(c::Image icon,std::shared_ptr<View> view) {
         icon.Opacity(level);
         co_await winrt::resume_after(std::chrono::milliseconds(35));
         co_await winrt::resume_foreground(dispatcher);
-        if(abs(icon.Opacity()-level)<0.00001 && !icon.GetBindingExpression(prop)){
+        if(std::abs(icon.Opacity()-level)<0.00001 && !icon.GetBindingExpression(prop)){
             if(local) icon.Opacity(1);
             else icon.ClearValue(prop);
             InterlockedIncrement(&r->restored);
@@ -109,8 +109,8 @@ struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::
             if(!GetWindowRect(bar,&rect)) return S_OK;
             for(int i=0;i<maxIcons && i<r->count;i++){
                 auto p=r->centers[i];
-                if(used[i] || !PtInRect(&rect,p) || abs(rect.left+pt.X*scale-p.x)>3 ||
-                   abs(rect.top+pt.Y*scale-p.y)>3 || GetAncestor(WindowFromPoint(p),GA_ROOT)!=bar) continue;
+                if(used[i] || !PtInRect(&rect,p) || std::abs(rect.left+pt.X*scale-p.x)>3 ||
+                   std::abs(rect.top+pt.Y*scale-p.y)>3 || GetAncestor(WindowFromPoint(p),GA_ROOT)!=bar) continue;
                 used[i]=true;
                 InterlockedIncrement(&r->matched);
                 redraw(img,view);
