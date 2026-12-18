@@ -107,7 +107,7 @@ GUID desktop(){
     return id;
 }
 
-int run(bool inspect,bool one,bool quiet=false,bool soft=false){
+int run(bool inspect,bool one,bool soft=false){
     auto before=desktop();
     auto bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     DWORD pid=0;
@@ -117,7 +117,7 @@ int run(bool inspect,bool one,bool quiet=false,bool soft=false){
     ComPtr<IUIAutomation> ui;
     if(FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&ui)))) return 2;
     int radius=std::clamp(MulDiv(7,GetDpiForWindow(bar),96),5,40);
-    auto points=scan(ui.Get(),bar,radius,!quiet);
+    auto points=scan(ui.Get(),bar,radius,true);
     if(inspect || points.empty()) return 0;
     Sleep(350);
     auto again=scan(ui.Get(),bar,radius,false);
@@ -154,17 +154,15 @@ int run(bool inspect,bool one,bool quiet=false,bool soft=false){
 }
 
 constexpr wchar_t stopName[]=L"Local\\TaskbarIconFix.Stop.1";
-int watch(){
-    Handle stop{CreateEventW(nullptr,TRUE,FALSE,stopName)};
-    if(!stop.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
+int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
     Handle changed{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     if(!changed.h) return 3;
-    HANDLE events[]{stop.h,changed.h};
+    HANDLE events[]{stop,shell,changed.h,done};
     HKEY key=nullptr;
     GUID last=desktop();
-    ULONGLONG due=GetTickCount64()+1200;
+    ULONGLONG due=GetTickCount64()+500;
     bool armed=false;
-    int failures=0;
+    int resultCode=0;
     for(;;){
         if(!key) RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
                                0,KEY_NOTIFY,&key);
@@ -173,27 +171,67 @@ int watch(){
             if(!armed){RegCloseKey(key);key=nullptr;}
         }
         auto now=GetTickCount64();
-        DWORD result=WaitForMultipleObjects(2,events,FALSE,now<due?DWORD(due-now):0);
-        if(result==WAIT_OBJECT_0 || result==WAIT_FAILED) break;
-        if(result==WAIT_OBJECT_0+1){
+        DWORD result=WaitForMultipleObjects(4,events,FALSE,!due?INFINITE:now<due?DWORD(due-now):0);
+        if(result==WAIT_OBJECT_0) break;
+        if(result==WAIT_OBJECT_0+1 || result==WAIT_FAILED || r->state==3){resultCode=4;break;}
+        if(result==WAIT_OBJECT_0+2){
             armed=false;
             auto id=desktop();
             if(id!=last){
                 last=id;
-                due=GetTickCount64()+1100;
+                InterlockedIncrement(&r->sequence);
+                due=GetTickCount64()+650;
             }
             continue;
         }
-        // Periodic fallback covers unlock, return from fullscreen and Explorer restart.
-        int status=run(false,false,true);
-        SYSTEMTIME t{};
-        GetLocalTime(&t);
-        printf("%02u:%02u:%02u status=%d\n",t.wHour,t.wMinute,t.wSecond,status);
-        fflush(stdout);
-        failures=status?std::min(failures+1,4):0;
-        due=GetTickCount64()+(60000ull<<failures);
+        if(result==WAIT_OBJECT_0+3){
+            printf("event=%ld visible=%ld changed=%ld dispatch_us=%ld restored_total=%ld errors=%ld\n",
+                   r->sequence,r->inspected,r->changed,r->micros,r->restored,r->errors);
+            fflush(stdout);
+        } else {
+            SetEvent(wake);
+            due=0;
+        }
     }
     if(key) RegCloseKey(key);
+    return resultCode;
+}
+
+int session(HANDLE stop){
+    HWND bar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    DWORD pid=0;
+    RECT rect{};
+    if(!bar || !GetWindowThreadProcessId(bar,&pid) || !GetWindowRect(bar,&rect) ||
+       rect.right-rect.left>=rect.bottom-rect.top) return 2;
+    Handle shell{OpenProcess(SYNCHRONIZE,FALSE,pid)};
+    Handle wake{CreateEventW(nullptr,FALSE,FALSE,wakeName)};
+    Handle done{CreateEventW(nullptr,FALSE,FALSE,doneName)};
+    if(!shell.h || !wake.h || !done.h) return 3;
+    Handle map{CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Request),watchChannel)};
+    if(!map.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
+    auto r=static_cast<Request*>(MapViewOfFile(map.h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Request)));
+    if(!r) return 3;
+    r->pid=pid;
+    r->owner=GetCurrentProcessId();
+    auto hr=attach(pid);
+    for(int i=0;SUCCEEDED(hr) && i<80 && !InterlockedCompareExchange(&r->state,0,0);i++)
+        if(WaitForSingleObject(stop,25)!=WAIT_TIMEOUT) break;
+    printf("attach=%08lX state=%ld errors=%ld\n",hr,r->state,r->errors);
+    fflush(stdout);
+    int status=r->state==1?sessionLoop(stop,shell.h,r,wake.h,done.h):4;
+    if(InterlockedExchange(&r->state,2)==1){
+        SetEvent(wake.h);
+        WaitForSingleObject(done.h,1000);
+    }
+    UnmapViewOfFile(r);
+    return status;
+}
+int watch(){
+    Handle stop{CreateEventW(nullptr,TRUE,FALSE,stopName)};
+    if(!stop.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
+    while(session(stop.h)!=0){
+        if(WaitForSingleObject(stop.h,15000)!=WAIT_TIMEOUT) break;
+    }
     return 0;
 }
 int wmain(int argc,wchar_t** argv){
@@ -214,7 +252,7 @@ int wmain(int argc,wchar_t** argv){
         return 1;
     }
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 2;
-    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),soft || !wcscmp(argv[1],L"--one"),false,soft);
+    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),soft || !wcscmp(argv[1],L"--one"),soft);
     CoUninitialize();
     return code;
 }

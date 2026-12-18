@@ -6,6 +6,8 @@
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
 #include <memory>
+#include <vector>
+#include <algorithm>
 
 namespace x=winrt::Windows::UI::Xaml;
 namespace c=x::Controls;
@@ -15,6 +17,7 @@ struct View {
     HANDLE file=OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,channel);
     Request* data=file?static_cast<Request*>(MapViewOfFile(file,FILE_MAP_READ|FILE_MAP_WRITE,0,0,sizeof(Request))):nullptr;
     ~View(){ if(data) UnmapViewOfFile(data); if(file) CloseHandle(file); }
+    explicit View(PCWSTR name=channel):file(OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,name)){}
 };
 
 // Ask the compositor for a new frame without changing size or visibility.
@@ -62,9 +65,12 @@ winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view) {
     } catch(...) { InterlockedIncrement(&r->errors); }
 }
 
+#include "Session.h"
+
 struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::non_agile> {
     winrt::com_ptr<IXamlDiagnostics> diagnostics;
     std::shared_ptr<View> view=std::make_shared<View>();
+    std::shared_ptr<View> session=std::make_shared<View>(watchChannel);
     HWND bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     DWORD thread=GetWindowThreadProcessId(bar,nullptr);
     bool used[maxIcons]{};
@@ -72,12 +78,21 @@ struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::
     HRESULT STDMETHODCALLTYPE OnElementStateChanged(InstanceHandle,VisualElementState,LPCWSTR) noexcept override {return S_OK;}
     HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation,VisualElement e,VisualMutationType op) noexcept override {
         auto r=view->data;
-        if(!r || op!=Add || GetCurrentThreadId()!=thread || !e.Type || !wcsstr(e.Type,L"Image") ||
-           r->pid!=GetCurrentProcessId()) return S_OK;
+        if(op!=Add || GetCurrentThreadId()!=thread || !e.Type) return S_OK;
+        auto s=session->data;
+        bool listening=s && s->pid==GetCurrentProcessId() && !s->state && wcsstr(e.Type,L"ItemsRepeater");
+        if(!listening && (!r || !wcsstr(e.Type,L"Image") || r->pid!=GetCurrentProcessId())) return S_OK;
         try {
             winrt::Windows::Foundation::IInspectable obj{nullptr};
             winrt::check_hresult(diagnostics->GetIInspectableFromHandle(e.Handle,
                 reinterpret_cast<::IInspectable**>(winrt::put_abi(obj))));
+            if(listening){
+                auto list=obj.try_as<x::FrameworkElement>();
+                if(list && list.Name()==L"TaskbarFrameRepeater" && list.ActualHeight()>list.ActualWidth() &&
+                   InterlockedCompareExchange(&s->state,1,0)==0)
+                    listen(session,winrt::make_weak(list),list.Dispatcher());
+                return S_OK;
+            }
             auto img=obj.try_as<c::Image>();
             if(!img || img.Name()!=L"Icon" || !img.IsLoaded() || img.Visibility()!=x::Visibility::Visible ||
                img.Opacity()!=1 || img.ActualHeight()<8 || img.ActualWidth()<8) return S_OK;
@@ -101,7 +116,7 @@ struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::
                 redraw(img,view);
                 break;
             }
-        } catch(...) { InterlockedIncrement(&r->errors); }
+        } catch(...) { InterlockedIncrement(listening?&s->errors:&r->errors); }
         return S_OK;
     }
 };
