@@ -47,6 +47,7 @@ inline void inventory(x::FrameworkElement const& list,RECT const& bar,
 inline void repair(HWND hwnd,RECT const& bar,std::vector<Candidate> const& rows,
                    std::shared_ptr<View> const& session,LONG ticket){
     auto r=session->data;
+    ULONGLONG accepted=0;
     for(size_t i=0;i<rows.size();++i){
         if(!(r->selected & (1ull<<i))) continue;
         auto const& row=rows[i];
@@ -56,8 +57,10 @@ inline void repair(HWND hwnd,RECT const& bar,std::vector<Candidate> const& rows,
            !icon.Source() || row.source.get()!=icon.Source() ||
            GetAncestor(WindowFromPoint(p),GA_ROOT)!=hwnd) continue;
         redraw(icon,session,ticket);
+        accepted|=1ull<<i;
         ++r->changed;
     }
+    r->selected=accepted;
 }
 
 inline winrt::fire_and_forget listen(std::shared_ptr<View> session,

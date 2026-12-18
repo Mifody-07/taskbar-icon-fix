@@ -73,9 +73,10 @@ struct Monitor {
     Request* r;
     HANDLE wake;
     HWND bar;
-    enum Phase { Idle, Inventory, Confirm, Verify };
+    enum Phase { Idle, Inventory, Confirm, Verify, WaitForBar };
     Phase phase=Inventory;
-    ULONGLONG due=GetTickCount64()+650, candidates=0;
+    static constexpr DWORD settle=400;
+    ULONGLONG due=GetTickCount64()+settle, candidates=0;
     bool busy=false;
 
     DWORD timeout(ULONGLONG now) const {
@@ -85,7 +86,7 @@ struct Monitor {
         InterlockedIncrement(&r->sequence);
         candidates=0;
         phase=Inventory;
-        due=GetTickCount64()+650;
+        due=GetTickCount64()+settle;
     }
     void send(ULONGLONG selected){
         r->ticket=r->sequence;
@@ -102,7 +103,9 @@ struct Monitor {
     void reply(GUID const& last){
         busy=false;
         if(r->completed!=r->sequence || desktop()!=last) return;
-        if(r->selected){
+        if(phase==Confirm){
+            candidates&=r->selected;
+            if(!candidates){finish();return;}
             phase=Verify;
             due=GetTickCount64()+230;
             return;
@@ -111,12 +114,27 @@ struct Monitor {
         r->covered=r->inspected-std::popcount(first.readable);
         candidates=first.blank;
         r->pending=std::popcount(candidates);
+        if(!first.readable && r->inspected>0){
+            phase=WaitForBar;
+            due=GetTickCount64()+2000;
+            return;
+        }
         if(!candidates){finish();return;}
         phase=Confirm;
-        due=GetTickCount64()+180;
+        due=GetTickCount64()+110;
     }
     void tick(GUID const& last){
         if(desktop()!=last){phase=Idle;return;}
+        if(phase==WaitForBar){
+            // While occluded, check window ownership only, never read pixels.
+            if(GetAncestor(WindowFromPoint(r->centers[0]),GA_ROOT)!=bar){
+                due=GetTickCount64()+2000;
+                return;
+            }
+            phase=Inventory;
+            due=GetTickCount64()+settle;
+            return;
+        }
         if(phase==Inventory){send(0);return;}
         auto result=sample(bar,*r,candidates);
         r->pending=std::popcount(result.blank);
