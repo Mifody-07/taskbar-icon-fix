@@ -42,12 +42,13 @@ winrt::fire_and_forget pulse(c::Image icon,std::shared_ptr<View> view) {
 }
 
 // Keep the element on its own dispatcher and restore the original local value.
-winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view) {
+winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view,LONG ticket=-1) {
     auto r=view->data;
     bool hidden=false, local=false;
     try {
         auto dispatcher=icon.Dispatcher();
-        co_await winrt::resume_foreground(dispatcher);
+        if(ticket<0) co_await winrt::resume_foreground(dispatcher);
+        else if(r->state!=1 || ticket!=r->sequence) co_return;
         if(!icon.IsLoaded() || icon.Visibility()!=x::Visibility::Visible) co_return;
         if(r->soft){pulse(icon,view);co_return;}
         auto prop=x::UIElement::VisibilityProperty();

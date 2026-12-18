@@ -5,6 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdio>
+#include <bit>
 #pragma comment(lib,"advapi32.lib")
 using Microsoft::WRL::ComPtr;
 
@@ -154,13 +155,14 @@ int run(bool inspect,bool one,bool soft=false){
 }
 
 constexpr wchar_t stopName[]=L"Local\\TaskbarIconFix.Stop.1";
+#include "Monitor.h"
 int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
     Handle changed{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     if(!changed.h) return 3;
     HANDLE events[]{stop,shell,changed.h,done};
     HKEY key=nullptr;
     GUID last=desktop();
-    ULONGLONG due=GetTickCount64()+500;
+    Monitor monitor{r,wake,FindWindowW(L"Shell_TrayWnd",nullptr)};
     bool armed=false;
     int resultCode=0;
     for(;;){
@@ -171,7 +173,7 @@ int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
             if(!armed){RegCloseKey(key);return 2;}
         }
         auto now=GetTickCount64();
-        DWORD result=WaitForMultipleObjects(4,events,FALSE,!due?INFINITE:now<due?DWORD(due-now):0);
+        DWORD result=WaitForMultipleObjects(4,events,FALSE,monitor.timeout(now));
         if(result==WAIT_OBJECT_0) break;
         if(result==WAIT_OBJECT_0+1 || result==WAIT_FAILED || r->state==3){resultCode=4;break;}
         if(result==WAIT_OBJECT_0+2){
@@ -179,19 +181,12 @@ int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
             auto id=desktop();
             if(id!=last){
                 last=id;
-                InterlockedIncrement(&r->sequence);
-                due=GetTickCount64()+650;
+                monitor.cancel();
             }
             continue;
         }
-        if(result==WAIT_OBJECT_0+3){
-            printf("event=%ld visible=%ld changed=%ld dispatch_us=%ld restored_total=%ld errors=%ld\n",
-                   r->sequence,r->inspected,r->changed,r->micros,r->restored,r->errors);
-            fflush(stdout);
-        } else {
-            SetEvent(wake);
-            due=0;
-        }
+        if(result==WAIT_OBJECT_0+3) monitor.reply(last);
+        else monitor.tick(last);
     }
     if(key) RegCloseKey(key);
     return resultCode;
@@ -244,8 +239,9 @@ int status(){
     auto r=static_cast<const Request*>(MapViewOfFile(map.h,FILE_MAP_READ,0,0,sizeof(Request)));
     if(!r) return 3;
     printf("host=%lu explorer=%lu state=%ld switches=%ld visible=%ld changed=%ld "
-           "dispatch_us=%ld restored_total=%ld errors=%ld\n",r->owner,r->pid,r->state,
-           r->sequence,r->inspected,r->changed,r->micros,r->restored,r->errors);
+           "dispatch_us=%ld restored_total=%ld verified_total=%ld remaining=%ld covered=%ld errors=%ld\n",
+           r->owner,r->pid,r->state,r->sequence,r->inspected,r->changed,r->micros,r->restored,
+           r->verified,r->pending,r->covered,r->errors);
     UnmapViewOfFile(r);
     return 0;
 }
