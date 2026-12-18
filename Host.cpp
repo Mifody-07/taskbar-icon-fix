@@ -247,8 +247,8 @@ int status(){
     printf("guard=%ld layouts=%ld parked=%ld suppressed=%ld returned=%ld peak_us=%ld\n",
            r->guard,r->layouts,r->parked,r->suppressed,r->returned,r->peakUs);
     printf("offscreen=%ld early_return=%ld reset_done=%ld\n",r->recycled,r->early,r->resetDone);
-    printf("motion_rows=%ld offset=%ld translation=%ld matrix=%ld motion_errors=%ld\n",
-           r->candidates,r->offsets,r->translations,r->matrices,r->motionErrors);
+    printf("motion_rows=%ld row_slides=%ld icon_slides=%ld other_slides=%ld motion_errors=%ld\n",
+           r->candidates,r->rowSlides,r->iconSlides,r->otherSlides,r->motionErrors);
     UnmapViewOfFile(r);
     return 0;
 }

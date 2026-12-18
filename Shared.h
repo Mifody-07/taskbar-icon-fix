@@ -23,5 +23,5 @@ struct Request {
     LONG guard, layouts, parked, suppressed, returned, peakUs;
     LONG recycled, early, resetDone;
     alignas(8) LONG64 switchAt;
-    LONG candidates, offsets, translations, matrices, motionErrors;
+    LONG candidates, rowSlides, iconSlides, otherSlides, motionErrors;
 };
