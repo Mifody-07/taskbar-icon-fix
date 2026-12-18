@@ -112,7 +112,7 @@ struct Factory : winrt::implements<Factory,IClassFactory> {
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL) noexcept override {return S_OK;}
 };
-#pragma comment(linker,"/EXPORT:DllGetClassObject=IconFactory")
+#pragma comment(linker,"/EXPORT:DllGetClassObject=IconFactory,PRIVATE")
 extern "C" HRESULT WINAPI IconFactory(REFCLSID cls,REFIID id,void** result) noexcept {
     if(cls!=siteId) return CLASS_E_CLASSNOTAVAILABLE;
     try{return winrt::make_self<Factory>()->QueryInterface(id,result);}

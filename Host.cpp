@@ -5,6 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdio>
+#pragma comment(lib,"advapi32.lib")
 using Microsoft::WRL::ComPtr;
 
 struct Handle {
@@ -95,7 +96,17 @@ HRESULT attach(DWORD pid){
     return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
 }
 
-int run(bool inspect,bool one){
+GUID desktop(){
+    GUID id{};
+    DWORD size=sizeof(id);
+    if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+                    L"CurrentVirtualDesktop",RRF_RT_REG_BINARY,nullptr,&id,&size)!=ERROR_SUCCESS ||
+       size!=sizeof(id)) return GUID_NULL;
+    return id;
+}
+
+int run(bool inspect,bool one,bool quiet=false){
+    auto before=desktop();
     auto bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     DWORD pid=0;
     RECT rect{};
@@ -104,10 +115,11 @@ int run(bool inspect,bool one){
     ComPtr<IUIAutomation> ui;
     if(FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&ui)))) return 2;
     int radius=std::clamp(MulDiv(7,GetDpiForWindow(bar),96),5,40);
-    auto points=scan(ui.Get(),bar,radius,true);
+    auto points=scan(ui.Get(),bar,radius,!quiet);
     if(inspect || points.empty()) return 0;
     Sleep(350);
     auto again=scan(ui.Get(),bar,radius,false);
+    if(desktop()!=before || FindWindowW(L"Shell_TrayWnd",nullptr)!=bar) return 0;
     Handle map{CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Request),channel)};
     if(!map.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
     auto r=static_cast<Request*>(MapViewOfFile(map.h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Request)));
@@ -127,7 +139,7 @@ int run(bool inspect,bool one){
         printf("attach=%08lX requested=%d matched=%ld restored=%ld errors=%ld\n",
                hr,r->count,r->matched,r->restored,r->errors);
         if(FAILED(hr) || r->restored!=r->count || r->errors) code=4;
-        for(int i=0;i<r->count;i++){
+        for(int i=0;i<maxIcons && i<r->count;i++){
             auto p=r->centers[i];
             int n=contrast(bar,p,radius);
             printf("after y=%ld contrast=%d\n",p.y,n);
@@ -137,14 +149,63 @@ int run(bool inspect,bool one){
     UnmapViewOfFile(r);
     return code;
 }
+
+constexpr wchar_t stopName[]=L"Local\\TaskbarIconFix.Stop.1";
+int watch(){
+    Handle stop{CreateEventW(nullptr,TRUE,FALSE,stopName)};
+    if(!stop.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
+    Handle changed{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
+    if(!changed.h) return 3;
+    HANDLE events[]{stop.h,changed.h};
+    HKEY key=nullptr;
+    GUID last=desktop();
+    ULONGLONG due=GetTickCount64()+1200;
+    bool armed=false;
+    int failures=0;
+    for(;;){
+        if(!key) RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+                               0,KEY_NOTIFY,&key);
+        if(key && !armed){
+            armed=RegNotifyChangeKeyValue(key,FALSE,REG_NOTIFY_CHANGE_LAST_SET,changed.h,TRUE)==ERROR_SUCCESS;
+            if(!armed){RegCloseKey(key);key=nullptr;}
+        }
+        auto now=GetTickCount64();
+        DWORD result=WaitForMultipleObjects(2,events,FALSE,now<due?DWORD(due-now):0);
+        if(result==WAIT_OBJECT_0 || result==WAIT_FAILED) break;
+        if(result==WAIT_OBJECT_0+1){
+            armed=false;
+            auto id=desktop();
+            if(id!=last){
+                last=id;
+                due=GetTickCount64()+1100;
+            }
+            continue;
+        }
+        // Periodic fallback covers unlock, return from fullscreen and Explorer restart.
+        int status=run(false,false,true);
+        SYSTEMTIME t{};
+        GetLocalTime(&t);
+        printf("%02u:%02u:%02u status=%d\n",t.wHour,t.wMinute,t.wSecond,status);
+        fflush(stdout);
+        failures=status?std::min(failures+1,4):0;
+        due=GetTickCount64()+(60000ull<<failures);
+    }
+    if(key) RegCloseKey(key);
+    return 0;
+}
 int wmain(int argc,wchar_t** argv){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if(argc!=2 || (wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
-        puts("TaskbarIconFix --check | --one | --fix");
+    if(argc==2 && !wcscmp(argv[1],L"--stop")){
+        Handle stop{OpenEventW(EVENT_MODIFY_STATE,FALSE,stopName)};
+        return stop.h && SetEvent(stop.h)?0:3;
+    }
+    bool monitor=argc==2 && !wcscmp(argv[1],L"--watch");
+    if(argc!=2 || (!monitor && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
+        puts("TaskbarIconFix --check | --one | --fix | --watch | --stop");
         return 1;
     }
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 2;
-    int code=run(!wcscmp(argv[1],L"--check"),!wcscmp(argv[1],L"--one"));
+    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),!wcscmp(argv[1],L"--one"));
     CoUninitialize();
     return code;
 }
