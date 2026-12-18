@@ -245,6 +245,7 @@ int status(){
            r->verified,r->pending,r->covered,r->errors);
     printf("guard=%ld layouts=%ld parked=%ld suppressed=%ld returned=%ld peak_us=%ld\n",
            r->guard,r->layouts,r->parked,r->suppressed,r->returned,r->peakUs);
+    printf("offscreen=%ld early_return=%ld reset_done=%ld\n",r->recycled,r->early,r->resetDone);
     UnmapViewOfFile(r);
     return 0;
 }

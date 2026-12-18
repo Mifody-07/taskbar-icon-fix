@@ -5,6 +5,66 @@ namespace comp=winrt::Windows::UI::Composition;
 using Preview=x::Hosting::ElementCompositionPreview;
 using Element=x::FrameworkElement;
 
+// Release the previous image while the repeater has parked the row. Restore it
+// on the first returning layout or at the deadline, whichever happens first.
+struct OffscreenReset {
+    winrt::weak_ref<c::Image> icon;
+    bool local=false,active=false,cancelled=false;
+    bool hide(c::Image const& img){
+        if(!img || !img.Source() || img.Visibility()!=x::Visibility::Visible) return false;
+        auto prop=x::UIElement::VisibilityProperty();
+        if(img.GetBindingExpression(prop)) return false;
+        auto old=img.ReadLocalValue(prop);
+        local=old!=x::DependencyProperty::UnsetValue();
+        if(local && winrt::unbox_value_or<x::Visibility>(old,x::Visibility::Collapsed)!=x::Visibility::Visible)
+            return false;
+        icon=winrt::make_weak(img);
+        img.Visibility(x::Visibility::Collapsed);
+        active=true;
+        return true;
+    }
+    void restore(Request* r,bool early) noexcept {
+        if(early) cancelled=true;
+        if(!active) return;
+        active=false;
+        try {
+            auto img=icon.get();
+            auto prop=x::UIElement::VisibilityProperty();
+            if(img && !img.GetBindingExpression(prop) && img.Visibility()==x::Visibility::Collapsed){
+                if(local) img.Visibility(x::Visibility::Visible);
+                else img.ClearValue(prop);
+            }
+            if(early) InterlockedIncrement(&r->early);
+            InterlockedIncrement(&r->resetDone);
+        } catch(...){active=true;InterlockedIncrement(&r->errors);}
+    }
+    static winrt::fire_and_forget begin(std::shared_ptr<OffscreenReset> reset,
+              winrt::weak_ref<Element> btn,winrt::weak_ref<Element> list,
+              c::Image img,std::shared_ptr<View> session){
+        auto r=session->data;
+        try{
+            auto dispatcher=img.Dispatcher();
+            co_await winrt::resume_foreground(dispatcher);
+            if(r->state!=1 || reset->cancelled || !img.IsLoaded()) co_return;
+            {
+                auto root=list.get(), button=btn.get();
+                if(!root || !button || !button.IsLoaded() || Tree::GetParent(button)!=root) co_return;
+                auto panel=Tree::GetParent(img);
+                if(!panel || Tree::GetParent(panel)!=button) co_return;
+                auto pos=button.TransformToVisual(root).TransformPoint({0,0});
+                if(pos.X>-10000 || pos.Y>-10000 || !reset->hide(img)) co_return;
+            }
+            InterlockedIncrement(&r->recycled);
+            co_await winrt::resume_after(std::chrono::milliseconds(45));
+            co_await winrt::resume_foreground(dispatcher);
+            reset->restore(r,false);
+        }catch(...){
+            InterlockedIncrement(&r->errors);
+            reset->restore(r,false);
+        }
+    }
+};
+
 struct Fade {
     winrt::weak_ref<Element> element;
     comp::ImplicitAnimationCollection saved{nullptr};
@@ -47,6 +107,7 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
         winrt::weak_ref<Element> button;
         Fade outer,inner;
         bool parked=false;
+        std::shared_ptr<OffscreenReset> reset;
     };
     std::vector<Row> rows;
     winrt::weak_ref<Element> list;
@@ -87,11 +148,16 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
                 if(!it->parked){
                     it->parked=true;
                     InterlockedIncrement(&r->parked);
+                    if(auto img=image(btn)){
+                        it->reset=std::make_shared<OffscreenReset>();
+                        OffscreenReset::begin(it->reset,it->button,list,img,session);
+                    }
                 }
                 if(!it->outer.saved) it->outer.park(btn,r);
                 if(!it->inner.saved) it->inner.park(image(btn),r);
             } else if(it!=rows.end() && it->parked && point.Y>=0 && point.Y<root.ActualHeight()){
                 it->parked=false;
+                if(it->reset) it->reset->restore(r,true);
                 it->outer.visible(btn);
                 it->inner.visible(image(btn));
                 InterlockedIncrement(&r->returned);
@@ -117,6 +183,7 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
     void stop() noexcept {
         try{if(auto root=list.get()) root.LayoutUpdated(token);}catch(...){}
         for(auto& row:rows){
+            if(row.reset) row.reset->restore(session->data,false);
             try{row.outer.restore();}catch(...){}
             try{row.inner.restore();}catch(...){}
         }

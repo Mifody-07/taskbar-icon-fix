@@ -21,4 +21,5 @@ struct Request {
     LONG ticket, completed, verified, pending, covered;
     ULONGLONG selected;
     LONG guard, layouts, parked, suppressed, returned, peakUs;
+    LONG recycled, early, resetDone;
 };
