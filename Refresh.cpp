@@ -17,6 +17,27 @@ struct View {
     ~View(){ if(data) UnmapViewOfFile(data); if(file) CloseHandle(file); }
 };
 
+// Ask the compositor for a new frame without changing size or visibility.
+winrt::fire_and_forget pulse(c::Image icon,std::shared_ptr<View> view) {
+    auto r=view->data;
+    try {
+        auto dispatcher=icon.Dispatcher();
+        if(!icon.IsLoaded() || icon.Opacity()!=1) co_return;
+        auto prop=x::UIElement::OpacityProperty();
+        if(icon.GetBindingExpression(prop)) co_return;
+        bool local=icon.ReadLocalValue(prop)!=x::DependencyProperty::UnsetValue();
+        constexpr double level=0.999;
+        icon.Opacity(level);
+        co_await winrt::resume_after(std::chrono::milliseconds(35));
+        co_await winrt::resume_foreground(dispatcher);
+        if(abs(icon.Opacity()-level)<0.00001 && !icon.GetBindingExpression(prop)){
+            if(local) icon.Opacity(1);
+            else icon.ClearValue(prop);
+            InterlockedIncrement(&r->restored);
+        }
+    } catch(...) { InterlockedIncrement(&r->errors); }
+}
+
 // Keep the element on its own dispatcher and restore the original local value.
 winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view) {
     auto r=view->data;
@@ -25,6 +46,7 @@ winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view) {
         auto dispatcher=icon.Dispatcher();
         co_await winrt::resume_foreground(dispatcher);
         if(!icon.IsLoaded() || icon.Visibility()!=x::Visibility::Visible) co_return;
+        if(r->soft){pulse(icon,view);co_return;}
         auto prop=x::UIElement::VisibilityProperty();
         if(icon.GetBindingExpression(prop)) co_return;
         local=icon.ReadLocalValue(prop)!=x::DependencyProperty::UnsetValue();

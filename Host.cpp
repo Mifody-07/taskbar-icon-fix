@@ -107,7 +107,7 @@ GUID desktop(){
     return id;
 }
 
-int run(bool inspect,bool one,bool quiet=false){
+int run(bool inspect,bool one,bool quiet=false,bool soft=false){
     auto before=desktop();
     auto bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     DWORD pid=0;
@@ -127,6 +127,7 @@ int run(bool inspect,bool one,bool quiet=false){
     auto r=static_cast<Request*>(MapViewOfFile(map.h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Request)));
     if(!r) return 3;
     r->pid=pid;
+    r->soft=soft;
     for(auto p:points){
         if(std::any_of(again.begin(),again.end(),[p](POINT q){return p.x==q.x && p.y==q.y;})){
             r->centers[r->count++]=p;
@@ -207,12 +208,13 @@ int wmain(int argc,wchar_t** argv){
         // Only detach a private console, never hide a user's existing terminal.
         FreeConsole();
     }
-    if(argc!=2 || (!monitor && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
-        puts("TaskbarIconFix --check | --one | --fix | --watch | --stop");
+    bool soft=argc==2 && !wcscmp(argv[1],L"--soft");
+    if(argc!=2 || (!monitor && !soft && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
+        puts("TaskbarIconFix --check | --one | --soft | --fix | --watch | --stop");
         return 1;
     }
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 2;
-    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),!wcscmp(argv[1],L"--one"));
+    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),soft || !wcscmp(argv[1],L"--one"),false,soft);
     CoUninitialize();
     return code;
 }

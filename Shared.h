@@ -5,11 +5,12 @@
 #include <xamlom.h>
 
 inline constexpr GUID siteId{0xed038819,0x4d18,0x4022,{0x9b,0x18,0x35,0xe9,0xb9,0x80,0xe7,0x38}};
-inline constexpr wchar_t channel[]=L"Local\\TaskbarIconFix.Request.1";
+inline constexpr wchar_t channel[]=L"Local\\TaskbarIconFix.Request.2";
 constexpr int maxIcons=64;
 struct Request {
     DWORD pid;
     int count;
     POINT centers[maxIcons];
     LONG matched, restored, errors;
+    bool soft;
 };
