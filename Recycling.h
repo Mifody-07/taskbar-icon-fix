@@ -4,6 +4,7 @@
 namespace comp=winrt::Windows::UI::Composition;
 using Preview=x::Hosting::ElementCompositionPreview;
 using Element=x::FrameworkElement;
+#include "Motion.h"
 
 // Release the previous image while the repeater has parked the row. Restore it
 // on the first returning layout or at the deadline, whichever happens first.
@@ -146,6 +147,7 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
             return true;
         });
         const int count=std::min(Tree::GetChildrenCount(root),maxIcons*2);
+        Motion::Batch returning;
         for(int i=0;i<count;++i){
             auto btn=Tree::GetChild(root,i).try_as<Element>();
             if(!btn || btn.Name()!=L"TaskListButton" || !btn.IsLoaded()) continue;
@@ -174,9 +176,11 @@ struct Recycling : std::enable_shared_from_this<Recycling> {
                 it->reset.reset();
                 it->outer.visible(btn);
                 it->inner.visible(image(btn));
+                returning.push_back(it->button);
                 InterlockedIncrement(&r->returned);
             }
         }
+        if(!returning.empty()) Motion::returned(std::move(returning),list,session);
         InterlockedIncrement(&r->layouts);
         LONG us=LONG(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count());

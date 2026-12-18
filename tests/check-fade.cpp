@@ -45,6 +45,18 @@ int main(){
             fade.visible(image);
             assert(!fade.saved && !v.ImplicitAnimations() && v.Opacity()==1);
             puts("PASS: nonmatching fade, suppression, isolation, undo, replacement, reuse");
+            assert(!Motion::recent(150,0) && !Motion::recent(400,100) && Motion::recent(140,100));
+            Motion::seek(image,&r);
+            assert(!r.motionErrors && !r.offsets && !r.translations && !r.matrices);
+            auto slide=compositor.CreateScalarKeyFrameAnimation();
+            slide.Duration(std::chrono::milliseconds(200));
+            slide.InsertKeyFrame(0,-48);
+            slide.InsertKeyFrame(1,0);
+            v.StartAnimation(L"Offset.X",slide);
+            Motion::seek(image,&r);
+            if(r.offsets!=1 || r.motionErrors) return 2;
+            puts("PASS: desktop time window, idle visual and Offset.X animation controller");
+            v.StopAnimation(L"Offset.X");
             image.Source(x::Media::Imaging::WriteableBitmap(32,32));
             auto prop=x::UIElement::VisibilityProperty();
             OffscreenReset reset;

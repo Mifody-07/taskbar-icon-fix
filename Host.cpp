@@ -181,6 +181,7 @@ int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
             auto id=desktop();
             if(id!=last){
                 last=id;
+                InterlockedExchange64(&r->switchAt,LONG64(GetTickCount64()));
                 monitor.cancel();
             }
             continue;
@@ -246,6 +247,8 @@ int status(){
     printf("guard=%ld layouts=%ld parked=%ld suppressed=%ld returned=%ld peak_us=%ld\n",
            r->guard,r->layouts,r->parked,r->suppressed,r->returned,r->peakUs);
     printf("offscreen=%ld early_return=%ld reset_done=%ld\n",r->recycled,r->early,r->resetDone);
+    printf("motion_rows=%ld offset=%ld translation=%ld matrix=%ld motion_errors=%ld\n",
+           r->candidates,r->offsets,r->translations,r->matrices,r->motionErrors);
     UnmapViewOfFile(r);
     return 0;
 }
