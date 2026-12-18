@@ -1,0 +1,120 @@
+#include "Shared.h"
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.System.Threading.h>
+#include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.UI.Xaml.Data.h>
+#include <memory>
+
+namespace x=winrt::Windows::UI::Xaml;
+namespace c=x::Controls;
+using Tree=x::Media::VisualTreeHelper;
+
+struct View {
+    HANDLE file=OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,channel);
+    Request* data=file?static_cast<Request*>(MapViewOfFile(file,FILE_MAP_READ|FILE_MAP_WRITE,0,0,sizeof(Request))):nullptr;
+    ~View(){ if(data) UnmapViewOfFile(data); if(file) CloseHandle(file); }
+};
+
+// Keep the element on its own dispatcher and restore the original local value.
+winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view) {
+    auto r=view->data;
+    bool hidden=false, local=false;
+    try {
+        auto dispatcher=icon.Dispatcher();
+        co_await winrt::resume_foreground(dispatcher);
+        if(!icon.IsLoaded() || icon.Visibility()!=x::Visibility::Visible) co_return;
+        auto prop=x::UIElement::VisibilityProperty();
+        if(icon.GetBindingExpression(prop)) co_return;
+        local=icon.ReadLocalValue(prop)!=x::DependencyProperty::UnsetValue();
+        icon.Visibility(x::Visibility::Collapsed);
+        hidden=true;
+        co_await winrt::resume_after(std::chrono::milliseconds(65));
+        co_await winrt::resume_foreground(dispatcher);
+    } catch(...) { InterlockedIncrement(&r->errors); }
+    if(hidden) try {
+        if(local) icon.Visibility(x::Visibility::Visible);
+        else icon.ClearValue(x::UIElement::VisibilityProperty());
+        InterlockedIncrement(&r->restored);
+    } catch(...) { InterlockedIncrement(&r->errors); }
+}
+
+struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::non_agile> {
+    winrt::com_ptr<IXamlDiagnostics> diagnostics;
+    std::shared_ptr<View> view=std::make_shared<View>();
+    HWND bar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    DWORD thread=GetWindowThreadProcessId(bar,nullptr);
+    bool used[maxIcons]{};
+    explicit Observer(winrt::com_ptr<IXamlDiagnostics> d):diagnostics(std::move(d)){}
+    HRESULT STDMETHODCALLTYPE OnElementStateChanged(InstanceHandle,VisualElementState,LPCWSTR) noexcept override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation,VisualElement e,VisualMutationType op) noexcept override {
+        auto r=view->data;
+        if(!r || op!=Add || GetCurrentThreadId()!=thread || !e.Type || !wcsstr(e.Type,L"Image") ||
+           r->pid!=GetCurrentProcessId()) return S_OK;
+        try {
+            winrt::Windows::Foundation::IInspectable obj{nullptr};
+            winrt::check_hresult(diagnostics->GetIInspectableFromHandle(e.Handle,
+                reinterpret_cast<::IInspectable**>(winrt::put_abi(obj))));
+            auto img=obj.try_as<c::Image>();
+            if(!img || img.Name()!=L"Icon" || !img.IsLoaded() || img.Visibility()!=x::Visibility::Visible ||
+               img.Opacity()!=1 || img.ActualHeight()<8 || img.ActualWidth()<8) return S_OK;
+            auto panel=Tree::GetParent(img).try_as<c::Grid>();
+            if(!panel || panel.Name()!=L"IconPanel") return S_OK;
+            auto btn=Tree::GetParent(panel);
+            if(!btn || winrt::get_class_name(btn)!=L"Taskbar.TaskListButton") return S_OK;
+            auto bmp=img.Source().try_as<x::Media::Imaging::BitmapSource>();
+            if(!bmp || !bmp.PixelWidth() || !bmp.PixelHeight()) return S_OK;
+            auto pt=img.TransformToVisual(nullptr).TransformPoint(
+                {float(img.ActualWidth()/2),float(img.ActualHeight()/2)});
+            auto scale=img.XamlRoot().RasterizationScale();
+            RECT rect{};
+            if(!GetWindowRect(bar,&rect)) return S_OK;
+            for(int i=0;i<maxIcons && i<r->count;i++){
+                auto p=r->centers[i];
+                if(used[i] || !PtInRect(&rect,p) || abs(rect.left+pt.X*scale-p.x)>3 ||
+                   abs(rect.top+pt.Y*scale-p.y)>3 || GetAncestor(WindowFromPoint(p),GA_ROOT)!=bar) continue;
+                used[i]=true;
+                InterlockedIncrement(&r->matched);
+                redraw(img,view);
+                break;
+            }
+        } catch(...) { InterlockedIncrement(&r->errors); }
+        return S_OK;
+    }
+};
+
+// One inventory per request. No permanent Explorer callbacks.
+struct Site : winrt::implements<Site,IObjectWithSite> {
+    winrt::com_ptr<IUnknown> site;
+    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* value) noexcept override {
+        try {
+            site.copy_from(value);
+            if(!value) return S_OK;
+            auto service=site.as<IVisualTreeService3>();
+            auto observer=winrt::make_self<Observer>(site.as<IXamlDiagnostics>());
+            winrt::Windows::System::Threading::ThreadPool::RunAsync([service,observer](auto&&) noexcept {
+                if(SUCCEEDED(service->AdviseVisualTreeChange(observer.get())))
+                    service->UnadviseVisualTreeChange(observer.get());
+            });
+            return S_OK;
+        } catch(...) {return winrt::to_hresult();}
+    }
+    HRESULT STDMETHODCALLTYPE GetSite(REFIID id,void** result) noexcept override {
+        return site?site->QueryInterface(id,result):E_FAIL;
+    }
+};
+struct Factory : winrt::implements<Factory,IClassFactory> {
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer,REFIID id,void** result) noexcept override {
+        if(outer) return CLASS_E_NOAGGREGATION;
+        try{return winrt::make_self<Site>()->QueryInterface(id,result);}
+        catch(...){return winrt::to_hresult();}
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL) noexcept override {return S_OK;}
+};
+#pragma comment(linker,"/EXPORT:DllGetClassObject=IconFactory")
+extern "C" HRESULT WINAPI IconFactory(REFCLSID cls,REFIID id,void** result) noexcept {
+    if(cls!=siteId) return CLASS_E_CLASSNOTAVAILABLE;
+    try{return winrt::make_self<Factory>()->QueryInterface(id,result);}
+    catch(...){return winrt::to_hresult();}
+}
