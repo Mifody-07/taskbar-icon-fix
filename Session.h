@@ -69,11 +69,19 @@ inline winrt::fire_and_forget listen(std::shared_ptr<View> session,
     winrt::handle wake{OpenEventW(SYNCHRONIZE,FALSE,wakeName)};
     winrt::handle done{OpenEventW(EVENT_MODIFY_STATE,FALSE,doneName)};
     winrt::handle owner{OpenProcess(SYNCHRONIZE,FALSE,r->owner)};
+    std::shared_ptr<Recycling> guard;
     try {
         std::vector<Candidate> rows;
         LONG inventoryTicket=-1;
         auto hwnd=FindWindowW(L"Shell_TrayWnd",nullptr);
         if(wake && done && owner){
+            if(r->guard){
+                co_await winrt::resume_foreground(dispatcher);
+                if(auto list=weak.get()){
+                    guard=std::make_shared<Recycling>();
+                    guard->start(list,session);
+                }
+            }
             while(InterlockedCompareExchange(&r->state,1,1)==1){
                 co_await winrt::resume_background();
                 bool signaled=co_await winrt::resume_on_signal(wake.get(),std::chrono::seconds(30));
@@ -103,6 +111,11 @@ inline winrt::fire_and_forget listen(std::shared_ptr<View> session,
             }
         }
     } catch(...) {InterlockedIncrement(&r->errors);}
+    if(guard) try {
+        co_await winrt::resume_foreground(dispatcher);
+        guard->stop();
+        guard.reset();
+    } catch(...){InterlockedIncrement(&r->errors);}
     InterlockedExchange(&r->state,3);
     if(done) SetEvent(done.get());
 }

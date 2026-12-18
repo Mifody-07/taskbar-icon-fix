@@ -5,6 +5,9 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
+#include <winrt/Windows.UI.Composition.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -66,6 +69,7 @@ winrt::fire_and_forget redraw(c::Image icon, std::shared_ptr<View> view,LONG tic
     } catch(...) { InterlockedIncrement(&r->errors); }
 }
 
+#include "Recycling.h"
 #include "Session.h"
 
 struct Observer : winrt::implements<Observer,IVisualTreeServiceCallback2,winrt::non_agile> {

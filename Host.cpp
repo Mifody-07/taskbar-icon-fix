@@ -192,7 +192,7 @@ int sessionLoop(HANDLE stop,HANDLE shell,Request* r,HANDLE wake,HANDLE done){
     return resultCode;
 }
 
-int session(HANDLE stop){
+int session(HANDLE stop,bool guard){
     HWND bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     DWORD pid=0;
     RECT rect{};
@@ -208,6 +208,7 @@ int session(HANDLE stop){
     if(!r) return 3;
     r->pid=pid;
     r->owner=GetCurrentProcessId();
+    r->guard=guard;
     auto hr=attach(pid);
     for(int i=0;SUCCEEDED(hr) && i<80 && !InterlockedCompareExchange(&r->state,0,0);i++)
         if(WaitForSingleObject(stop,25)!=WAIT_TIMEOUT) break;
@@ -222,11 +223,11 @@ int session(HANDLE stop){
     UnmapViewOfFile(r);
     return status;
 }
-int watch(){
+int watch(bool guard){
     Handle stop{CreateEventW(nullptr,TRUE,FALSE,stopName)};
     if(!stop.h || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
     DWORD retry=15000;
-    while(session(stop.h)!=0){
+    while(session(stop.h,guard)!=0){
         if(WaitForSingleObject(stop.h,retry)!=WAIT_TIMEOUT) break;
         retry=std::min(300000ul,retry*2);
     }
@@ -242,6 +243,8 @@ int status(){
            "dispatch_us=%ld restored_total=%ld verified_total=%ld remaining=%ld covered=%ld errors=%ld\n",
            r->owner,r->pid,r->state,r->sequence,r->inspected,r->changed,r->micros,r->restored,
            r->verified,r->pending,r->covered,r->errors);
+    printf("guard=%ld layouts=%ld parked=%ld suppressed=%ld returned=%ld peak_us=%ld\n",
+           r->guard,r->layouts,r->parked,r->suppressed,r->returned,r->peakUs);
     UnmapViewOfFile(r);
     return 0;
 }
@@ -252,7 +255,8 @@ int wmain(int argc,wchar_t** argv){
         Handle stop{OpenEventW(EVENT_MODIFY_STATE,FALSE,stopName)};
         return stop.h && SetEvent(stop.h)?0:3;
     }
-    bool monitor=argc==2 && !wcscmp(argv[1],L"--watch");
+    bool guard=argc==2 && !wcscmp(argv[1],L"--guard");
+    bool monitor=guard || (argc==2 && !wcscmp(argv[1],L"--watch"));
     DWORD processes[2]{};
     if(monitor && GetConsoleProcessList(processes,2)==1){
         // Only detach a private console, never hide a user's existing terminal.
@@ -260,11 +264,11 @@ int wmain(int argc,wchar_t** argv){
     }
     bool soft=argc==2 && !wcscmp(argv[1],L"--soft");
     if(argc!=2 || (!monitor && !soft && wcscmp(argv[1],L"--check") && wcscmp(argv[1],L"--one") && wcscmp(argv[1],L"--fix"))){
-        puts("TaskbarIconFix --check | --one | --soft | --fix | --watch | --status | --stop");
+        puts("TaskbarIconFix --check | --one | --soft | --fix | --watch | --guard | --status | --stop");
         return 1;
     }
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 2;
-    int code=monitor?watch():run(!wcscmp(argv[1],L"--check"),soft || !wcscmp(argv[1],L"--one"),soft);
+    int code=monitor?watch(guard):run(!wcscmp(argv[1],L"--check"),soft || !wcscmp(argv[1],L"--one"),soft);
     CoUninitialize();
     return code;
 }
